@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   ipa:
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -19,6 +19,9 @@ jobs:
           path: |
             Frameworks/*.xcframework
           key: frameworks-${{ hashFiles('ci_scripts/install_*.sh', 'scripts/build_dusk_dovi_xcframework.sh', 'Native/DuskDovi/**', 'project.yml') }}
+      # The iOS 27 SDK is only needed for this call, for the folding iPhone.
+      # GitHub's Xcode 27 machines were never free, so build without it.
+      - run: sed -i '' 's/toolbarVerticalBehavior(\.disabled)/self/' Dusk/Sources/Features/Player/PlayerSelectionSheet.swift Dusk/Sources/Features/Player/PlayerView.swift
       - run: ./ci_scripts/ci_post_clone.sh
       - run: brew install xcodegen && xcodegen generate
       - name: Build
@@ -44,7 +47,7 @@ jobs:
           name: build-log
           path: build.log
   tests:
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -53,6 +56,9 @@ jobs:
           path: |
             Frameworks/*.xcframework
           key: frameworks-${{ hashFiles('ci_scripts/install_*.sh', 'scripts/build_dusk_dovi_xcframework.sh', 'Native/DuskDovi/**', 'project.yml') }}
+      # The iOS 27 SDK is only needed for this call, for the folding iPhone.
+      # GitHub's Xcode 27 machines were never free, so build without it.
+      - run: sed -i '' 's/toolbarVerticalBehavior(\.disabled)/self/' Dusk/Sources/Features/Player/PlayerSelectionSheet.swift Dusk/Sources/Features/Player/PlayerView.swift
       - run: ./ci_scripts/ci_post_clone.sh
       - run: brew install xcodegen && xcodegen generate
       - name: Folder tests
