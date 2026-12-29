@@ -16,7 +16,8 @@ jobs:
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
+        id: frameworks
         with:
           path: |
             Frameworks/*.xcframework
@@ -25,7 +26,19 @@ jobs:
       # GitHub's Xcode 27 machines are Apple-chip only, so build without it.
       - run: sed -i '' 's/toolbarVerticalBehavior(\.disabled)/self/' Dusk/Sources/Features/Player/PlayerSelectionSheet.swift Dusk/Sources/Features/Player/PlayerView.swift
       - run: ./ci_scripts/ci_post_clone.sh
-      - run: brew install xcodegen && xcodegen generate
+      - uses: actions/cache/save@v6
+        if: steps.frameworks.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: |
+            Frameworks/*.xcframework
+          key: frameworks-${{ hashFiles('ci_scripts/install_*.sh', 'scripts/build_dusk_dovi_xcframework.sh', 'Native/DuskDovi/**', 'project.yml') }}
+      - name: Generate the project
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
       - name: Build
         run: |
           set -o pipefail
