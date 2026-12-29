@@ -693,7 +693,8 @@ enum FakeMedia {
         grandparentTitle: String? = nil,
         duration: Int? = nil,
         playCount: Int? = nil,
-        resumeOffsetMs: Int? = nil
+        resumeOffsetMs: Int? = nil,
+        addedAt: Int? = nil
     ) -> MediaItem {
         MediaItem(
             serverID: serverID, itemID: itemID, key: "/items/\(itemID)", type: type, subtype: nil,
@@ -701,7 +702,7 @@ enum FakeMedia {
             contentRating: nil, year: nil, originallyAvailableAt: nil,
             thumb: nil, art: nil, banner: nil, clearLogo: nil, rating: nil, audienceRating: nil,
             duration: duration, playCount: playCount, resumeOffsetMs: resumeOffsetMs, lastPlayedAt: nil,
-            addedAt: nil, updatedAt: nil, index: index, parentIndex: parentIndex, parentID: parentID,
+            addedAt: addedAt, updatedAt: nil, index: index, parentIndex: parentIndex, parentID: parentID,
             parentTitle: nil, parentThumb: nil, grandparentID: grandparentID,
             grandparentTitle: grandparentTitle, grandparentThumb: nil, grandparentArt: nil,
             episodeCount: nil, watchedEpisodeCount: nil, childCount: nil, smart: nil,
@@ -724,11 +725,13 @@ enum FakeMedia {
         resumeOffsetMs: Int? = nil,
         childCount: Int? = nil,
         episodeCount: Int? = nil,
-        watchedEpisodeCount: Int? = nil
+        watchedEpisodeCount: Int? = nil,
+        libraryID: String? = nil,
+        file: String? = nil
     ) -> MediaDetails {
         MediaDetails(
             serverID: serverID, itemID: itemID, key: "/items/\(itemID)", type: type, subtype: nil,
-            libraryID: nil, librarySectionTitle: nil, title: title, editionTitle: nil, summary: nil,
+            libraryID: libraryID, librarySectionTitle: nil, title: title, editionTitle: nil, summary: nil,
             year: nil, duration: duration, resumeOffsetMs: resumeOffsetMs, playCount: playCount,
             thumb: nil, art: nil, clearLogo: nil, contentRating: nil, primaryExtraKey: nil,
             rating: nil, audienceRating: nil, ratingImage: nil, audienceRatingImage: nil,
@@ -737,7 +740,19 @@ enum FakeMedia {
             index: index, parentIndex: parentIndex, parentID: parentID, parentThumb: nil,
             grandparentID: grandparentID, grandparentTitle: grandparentTitle, grandparentThumb: nil,
             genres: nil, directors: nil, writers: nil, roles: nil, collections: nil,
-            guid: nil, guids: [], markers: [], media: []
+            guid: nil, guids: [], markers: [], media: file.map { [version(file: $0)] } ?? []
+        )
+    }
+
+    private static func version(file: String) -> MediaVersion {
+        MediaVersion(
+            id: "v", container: nil, videoCodec: nil, audioCodec: nil, videoResolution: nil, videoProfile: nil,
+            audioProfile: nil, audioChannels: nil, width: nil, height: nil, bitrate: nil, duration: nil,
+            optimizedForStreaming: nil,
+            parts: [MediaPart(
+                id: "p", key: "/p", file: file, size: nil, container: nil, duration: nil, videoProfile: nil,
+                audioProfile: nil, accessible: nil, exists: nil, streams: []
+            )]
         )
     }
 

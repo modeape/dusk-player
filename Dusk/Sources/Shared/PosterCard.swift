@@ -604,6 +604,13 @@ struct MediaItemContextMenuContent: View {
             }
         }
 
+        // A folder's own rows are already there.
+        if item.isClip, playThrough?.isFolder != true {
+            NavigationLink(value: AppNavigationRoute.containingFolder(of: item.id)) {
+                Label("Go to Folder", systemImage: "folder")
+            }
+        }
+
         if showsAddToPlaylist {
             AddToPlaylistMenuButton(target: AddToPlaylistTarget(item: item))
         }

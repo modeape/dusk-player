@@ -182,6 +182,7 @@ struct VideoDetailView: View {
             playButton(details)
 
             HStack(spacing: detailHeroSecondaryRowSpacing(isCompactPhone: usesFullWidthActionButtons)) {
+                folderButton(details)
                 downloadButton(details)
                 watchedButton()
                 AddToPlaylistHeroButton(target: AddToPlaylistTarget(details: details))
@@ -237,6 +238,14 @@ struct VideoDetailView: View {
             }
             #endif
         }
+    }
+
+    private func folderButton(_ details: MediaDetails) -> some View {
+        NavigationLink(value: AppNavigationRoute.containingFolder(of: details.id)) {
+            DetailHeroSecondaryIconLabel(systemImage: "folder", title: "Go to Folder")
+        }
+        .detailHeroNativeSecondaryButtonStyle()
+        .accessibilityLabel("Go to Folder")
     }
 
     private func downloadButton(_ details: MediaDetails) -> some View {

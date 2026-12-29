@@ -67,6 +67,55 @@ extension MediaService {
             .folderPage(libraryID: library.key, folderID: folder?.id, start: start, size: size)
     }
 
+    /// Every page of a library folder.
+    func allLibraryFolderPages(in library: Library, folder: LibraryFolder?) async throws -> [LibraryFolderPage] {
+        var pages = [try await libraryFolderPage(in: library, folder: folder, start: 0, size: 1000)]
+        while let last = pages.last, last.hasMore {
+            try Task.checkCancellation()
+            pages.append(try await libraryFolderPage(in: library, folder: folder, start: last.nextStart, size: 1000))
+        }
+        return pages
+    }
+
+    /// The library folder holding a title's file, or nil when it lies in the
+    /// library's root or the server doesn't tell its path. The server doesn't
+    /// name an item's folder, so this follows the file's path down the tree.
+    func libraryFolder(containing id: MediaItemID) async throws -> (library: Library, folder: LibraryFolder)? {
+        let details = try await getMediaDetails(itemID: id.itemID, serverID: id.serverID)
+        guard let file = details.media.first?.parts.first?.file,
+              let library = try await getLibraries(serverID: id.serverID).first(where: { $0.key == details.libraryID })
+        else { return nil }
+        // Windows servers separate with backslashes.
+        let path = file.split(separator: file.contains("/") ? "/" : "\\").dropLast().map(String.init)
+
+        // The tree starts somewhere below the disk's root, so any directory
+        // of the path can be its first level.
+        let roots = try await subfolders(of: nil, in: library)
+        for start in path.indices {
+            guard var folder = roots[path[start]] else { continue }
+            var isComplete = true
+            for name in path[(start + 1)...] {
+                guard let next = try await subfolders(of: folder, in: library)[name] else {
+                    isComplete = false
+                    break
+                }
+                folder = next
+            }
+            if isComplete { return (library, folder) }
+        }
+        return nil
+    }
+
+    private func subfolders(of folder: LibraryFolder?, in library: Library) async throws -> [String: LibraryFolder] {
+        let folders = try await allLibraryFolderPages(in: library, folder: folder)
+            .flatMap(\.entries)
+            .compactMap { entry -> LibraryFolder? in
+                if case .folder(let folder) = entry { return folder }
+                return nil
+            }
+        return Dictionary(folders.map { ($0.title, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
     /// The Filters sheet's fields for the library.
     func libraryFilterFields(in library: Library, includesCollection: Bool) async throws -> [LibraryFilterField] {
         try await catalog(on: resolveServerID(library.serverID))

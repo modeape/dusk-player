@@ -1,7 +1,8 @@
 import Foundation
 
 /// One folder of a library (the library's root when `folder` is nil): paged
-/// subfolders and files in the server's fixed order.
+/// subfolders and files in the server's fixed order, or all of them at once
+/// in the picked sort.
 @MainActor
 @Observable
 final class LibraryFolderViewModel {
@@ -14,7 +15,9 @@ final class LibraryFolderViewModel {
     private(set) var isLoadingMore = false
     private(set) var error: String?
     private(set) var hasMore = false
+    private(set) var sort: LibrarySortOption?
 
+    private let sortStore: LibraryFolderSortStore
     private let pageSize: Int
     /// Server offset of the next page. Counts rows the server sent, which can
     /// be more than `entries` holds.
@@ -22,11 +25,14 @@ final class LibraryFolderViewModel {
     private(set) var hasLoaded = false
     private var generation = 0
 
-    init(library: Library, folder: LibraryFolder?, media: MediaService, pageSize: Int = 100) {
+    init(library: Library, folder: LibraryFolder?, media: MediaService, pageSize: Int = 100,
+         sortStore: LibraryFolderSortStore = LibraryFolderSortStore()) {
         self.library = library
         self.folder = folder
         self.media = media
         self.pageSize = pageSize
+        self.sortStore = sortStore
+        sort = sortStore.sort
     }
 
     var title: String { folder?.title ?? library.title }
@@ -44,11 +50,23 @@ final class LibraryFolderViewModel {
     /// The first page, or fresh watch state for the rows already listed when
     /// the page comes back on screen.
     func load() async {
-        if hasLoaded {
+        // Another folder's menu may have changed the sort since.
+        if sort != sortStore.sort {
+            sort = sortStore.sort
+            await reload()
+        } else if hasLoaded {
             await refresh()
         } else {
             await reload()
         }
+    }
+
+    /// Nil is the server's own order.
+    func selectSort(_ sort: LibrarySortOption?) async {
+        guard sort != self.sort else { return }
+        self.sort = sort
+        sortStore.setSort(sort)
+        await reload()
     }
 
     func reload() async {
@@ -59,9 +77,9 @@ final class LibraryFolderViewModel {
         error = nil
         defer { if current == generation { isLoading = false } }
         do {
-            let page = try await media.libraryFolderPage(in: library, folder: folder, start: 0, size: pageSize)
+            let pages = try await loadPages(firstSize: pageSize)
             guard current == generation else { return }
-            show(page)
+            show(pages)
         } catch {
             // Leaving the page cancels its load; coming back starts it again.
             guard current == generation, !Task.isCancelled else { return }
@@ -77,10 +95,9 @@ final class LibraryFolderViewModel {
         generation += 1
         let current = generation
         isLoadingMore = false
-        guard let page = try? await media.libraryFolderPage(
-            in: library, folder: folder, start: 0, size: max(nextStart, pageSize)
-        ), current == generation else { return }
-        show(page)
+        guard let pages = try? await loadPages(firstSize: max(nextStart, pageSize)),
+              current == generation else { return }
+        show(pages)
     }
 
     func loadMoreIfNeeded(currentEntry entry: LibraryFolderEntry) async {
@@ -104,11 +121,25 @@ final class LibraryFolderViewModel {
         await refresh()
     }
 
-    private func show(_ page: LibraryFolderPage) {
+    /// The first page, and for a sort every page after it: the order is only
+    /// known once all rows are.
+    private func loadPages(firstSize: Int) async throws -> [LibraryFolderPage] {
+        guard sort != nil else {
+            return [try await media.libraryFolderPage(in: library, folder: folder, start: 0, size: firstSize)]
+        }
+        return try await media.allLibraryFolderPages(in: library, folder: folder)
+    }
+
+    private func show(_ pages: [LibraryFolderPage]) {
         hasLoaded = true
         error = nil
         entries = []
-        append(page)
+        for page in pages {
+            append(page)
+        }
+        if let sort {
+            entries = LibraryFolderSort.sorted(entries, by: sort)
+        }
     }
 
     private func append(_ page: LibraryFolderPage) {

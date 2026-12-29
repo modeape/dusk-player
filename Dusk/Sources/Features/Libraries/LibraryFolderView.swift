@@ -210,6 +210,25 @@ struct LibraryFolderList<Header: View>: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .toolbar {
+            if viewModel.hasFiles {
+                ToolbarItem(placement: .topBarTrailing) { sortMenu }
+            }
+        }
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            LibrarySortMenuSections(
+                fields: LibraryFolderSort.fields,
+                selected: viewModel.sort,
+                defaultTitle: "Folder Order"
+            ) { sort in
+                Task { await viewModel.selectSort(sort) }
+            }
+        } label: {
+            Label("Sort", systemImage: "arrow.up.arrow.down")
+        }
     }
     #endif
 }

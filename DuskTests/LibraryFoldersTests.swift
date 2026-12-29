@@ -272,6 +272,102 @@ struct LibraryFoldersTests {
         #expect(model.playThrough?.items.map(\.itemID) == ["1", "2", "3", "4", "5", "6"])
     }
 
+    // MARK: Sorting
+
+    @Test func sortLoadsTheWholeFolderAndOrdersPlayback() async throws {
+        let serverID = "fake-\(UUID().uuidString)"
+        let suiteName = "LibraryFoldersTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = LibraryFolderSortStore(defaults: defaults)
+        let fake = FakeMediaServerProvider(serverID: serverID)
+        func clip(_ id: String, added: Int?, duration: Int) -> LibraryFolderEntry {
+            .item(FakeMedia.item(serverID: serverID, itemID: id, type: .clip, title: "Clip \(id)", duration: duration, addedAt: added))
+        }
+        fake.folderEntries["f"] = [
+            .folder(LibraryFolder(id: "b", title: "B")), .folder(LibraryFolder(id: "a", title: "A")),
+            clip("1", added: 30, duration: 5), clip("2", added: nil, duration: 9),
+            clip("10", added: 50, duration: 7), clip("4", added: 30, duration: 1),
+        ]
+        let service = makeService(fake)
+        defer { tearDown(service, serverID: serverID) }
+        func model() -> LibraryFolderViewModel {
+            LibraryFolderViewModel(
+                library: library(serverID: serverID, kind: "movie"),
+                folder: LibraryFolder(id: "f", title: "News"), media: service, pageSize: 3, sortStore: store
+            )
+        }
+        func items(_ model: LibraryFolderViewModel) -> [String] { model.entries.compactMap(\.item?.itemID) }
+
+        let first = model()
+        await first.load()
+        #expect(first.sort == nil)
+        #expect(first.hasMore)
+
+        // Newest first: a tie keeps the server's order, no date goes last.
+        await first.selectSort(LibrarySortOption(.addedAt))
+        #expect(items(first) == ["10", "1", "4", "2"])
+        #expect(first.entries.prefix(2).map(\.id) == [.folder("b"), .folder("a")])
+        #expect(!first.hasMore)
+        #expect(first.playThrough?.items.map(\.itemID) == ["10", "1", "4", "2"])
+
+        // Every other folder uses it too, and a refresh keeps it.
+        let second = model()
+        await second.load()
+        #expect(items(second) == ["10", "1", "4", "2"])
+        await second.load()
+        #expect(items(second) == ["10", "1", "4", "2"])
+
+        await second.selectSort(LibrarySortOption(.duration, descending: false))
+        #expect(items(second) == ["4", "1", "10", "2"])
+        // Numbers in titles count as numbers; subfolders sort along.
+        await second.selectSort(.titleAscending)
+        #expect(items(second) == ["1", "2", "4", "10"])
+        #expect(second.entries.prefix(2).map(\.id) == [.folder("a"), .folder("b")])
+
+        // The first page, still open underneath, catches up; then back to
+        // the server's order.
+        await first.load()
+        #expect(items(first) == ["1", "2", "4", "10"])
+        await first.selectSort(nil)
+        #expect(items(first) == ["1"])
+        #expect(first.hasMore)
+    }
+
+    // MARK: Go to Folder
+
+    @Test func findsTheFolderOfAFile() async throws {
+        let serverID = "fake-\(UUID().uuidString)"
+        let fake = FakeMediaServerProvider(serverID: serverID)
+        fake.libraries = [library(serverID: serverID, kind: "movie")]
+        func folder(_ id: String, _ title: String) -> LibraryFolderEntry { .folder(LibraryFolder(id: id, title: title)) }
+        // The root also has a folder named like one above the library.
+        fake.folderEntries[""] = [folder("decoy", "media"), folder("jd", "JD")]
+        fake.folderEntries["jd"] = [folder("trip", "Trip"), folder("other", "Other")]
+        fake.folderEntries["trip"] = [folder("day", "Day 1")]
+        func file(_ id: String, _ path: String?) {
+            fake.details[id] = FakeMedia.details(serverID: serverID, itemID: id, type: .clip, title: id, libraryID: "lib", file: path)
+        }
+        file("direct", "/media/disk/raw/JD/Trip/a.mp4")
+        file("nested", "/media/disk/raw/JD/Trip/Day 1/a.mp4")
+        file("windows", #"H:\raw\JD\Other\a.mp4"#)
+        file("root", "/media/disk/raw/a.mp4")
+        file("gone", "/media/disk/raw/JD/Missing/a.mp4")
+        file("unknown", nil)
+        let service = makeService(fake)
+        defer { tearDown(service, serverID: serverID) }
+        func found(_ id: String) async throws -> String? {
+            try await service.libraryFolder(containing: MediaItemID(serverID: serverID, itemID: id))?.folder.id
+        }
+
+        #expect(try await found("direct") == "trip")
+        #expect(try await found("nested") == "day")
+        #expect(try await found("windows") == "other")
+        #expect(try await found("root") == nil)
+        #expect(try await found("gone") == nil)
+        #expect(try await found("unknown") == nil)
+    }
+
     // MARK: Play-through
 
     /// File order that is not the show's: what plays next is the next file.

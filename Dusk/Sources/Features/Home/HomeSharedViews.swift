@@ -87,6 +87,12 @@ struct HomeItemContextMenu: View {
             })
         }
 
+        if item.isClip {
+            actions.append(HomeItemMenuAction(title: "Go to Folder", systemImage: "folder") {
+                onSelectRoute(.containingFolder(of: item.id))
+            })
+        }
+
         // Same rule as `AddToPlaylistMenuButton`: only inside the tab shell,
         // and only for content that can go in a playlist.
         if let playlistPresenter, let target = AddToPlaylistTarget(item: item) {

@@ -1053,7 +1053,9 @@ in Dusk. Read this with `docs/codebase-map.md`, `STYLE.md`, `docs/data-layer.md`
   the server's disk (`LibraryFolderView.swift`, `LibraryFolderViewModel`); a subfolder
   pushes `.libraryFolder`. The choice is remembered per library (`LibraryFoldersStore`,
   `libraryFolders.<Library.id>`) and any sort, also the one the grid already has, goes
-  back to the grid. The server fixes the order and can't filter a folder, so only the
+  back to the grid. A folder with files has its own sort menu (`LibraryFolderSort`, one choice
+  for all folders): the app then loads the whole folder and sorts it. "Go to Folder" on a clip
+  (`.containingFolder`) finds its folder from the file path. The server fixes the order and can't filter a folder, so only the
   "Folders" chip stays: no Genre, Unwatched, Filters, Collections or A–Z bar.
   - Rows are Files-style: folder icon or 16:9 still with the resume bar, name, one
     secondary line (Jellyfin folders: item count), checkmark once watched. Beside files a
