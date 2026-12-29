@@ -1,0 +1,70 @@
+# Builds an unsigned iPhone app for sideloading (Sideloadly/AltStore sign it)
+# and runs the folder tests. Entitlements are left out: a free Apple ID can't
+# sign for iCloud, SharePlay or associated domains.
+name: Personal build
+on:
+  push:
+    branches: [personal]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            Frameworks/*.xcframework
+          key: frameworks-${{ hashFiles('ci_scripts/install_*.sh', 'scripts/build_dusk_dovi_xcframework.sh', 'Native/DuskDovi/**', 'project.yml') }}
+      - run: ./ci_scripts/ci_post_clone.sh
+      - run: brew install xcodegen && xcodegen generate
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild -project Dusk.xcodeproj -scheme Dusk -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_ENTITLEMENTS= \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} build | tee build.log | grep -E 'error:|warning: unre|\*\* ' 
+      - name: Package
+        run: |
+          mkdir -p build/Payload
+          cp -R build/dd/Build/Products/Release-iphoneos/Dusk.app build/Payload/
+          cd build && zip -qry Dusk.ipa Payload && ls -lh Dusk.ipa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Dusk-ipa
+          path: build/Dusk.ipa
+          retention-days: 30
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: build-log
+          path: build.log
+  tests:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            Frameworks/*.xcframework
+          key: frameworks-${{ hashFiles('ci_scripts/install_*.sh', 'scripts/build_dusk_dovi_xcframework.sh', 'Native/DuskDovi/**', 'project.yml') }}
+      - run: ./ci_scripts/ci_post_clone.sh
+      - run: brew install xcodegen && xcodegen generate
+      - name: Folder tests
+        run: |
+          set -o pipefail
+          device=$(xcrun simctl list devices available --json | jq -r '[.devices | to_entries[] | select(.key | contains("SimRuntime.iOS")) | .value[] | select(.name | startswith("iPhone"))][-1].udid')
+          xcodebuild -project Dusk.xcodeproj -scheme Dusk -configuration Debug \
+            -destination "platform=iOS Simulator,id=$device" -derivedDataPath build/dd \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=YES -parallel-testing-enabled NO \
+            -only-testing:DuskTests/LibraryFoldersTests test | tee test.log | grep -E 'error:|✔|✘|Test run|\*\* '
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: test-log
+          path: test.log
