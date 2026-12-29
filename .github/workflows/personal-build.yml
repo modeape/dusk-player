@@ -10,8 +10,9 @@ permissions:
   contents: read
 jobs:
   ipa:
-    runs-on: macos-26
-    timeout-minutes: 90
+    # Intel: GitHub's Apple-chip machines are often all taken.
+    runs-on: macos-26-intel
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache@v6
@@ -20,7 +21,7 @@ jobs:
             Frameworks/*.xcframework
           key: frameworks-${{ hashFiles('ci_scripts/install_*.sh', 'scripts/build_dusk_dovi_xcframework.sh', 'Native/DuskDovi/**', 'project.yml') }}
       # The iOS 27 SDK is only needed for this call, for the folding iPhone.
-      # GitHub's Xcode 27 machines were never free, so build without it.
+      # GitHub's Xcode 27 machines are Apple-chip only, so build without it.
       - run: sed -i '' 's/toolbarVerticalBehavior(\.disabled)/self/' Dusk/Sources/Features/Player/PlayerSelectionSheet.swift Dusk/Sources/Features/Player/PlayerView.swift
       - run: ./ci_scripts/ci_post_clone.sh
       - run: brew install xcodegen && xcodegen generate
@@ -47,6 +48,7 @@ jobs:
           name: build-log
           path: build.log
   tests:
+    # Needs Apple silicon: VLCKit's simulator build is arm64 only.
     runs-on: macos-26
     timeout-minutes: 90
     steps:
@@ -57,7 +59,7 @@ jobs:
             Frameworks/*.xcframework
           key: frameworks-${{ hashFiles('ci_scripts/install_*.sh', 'scripts/build_dusk_dovi_xcframework.sh', 'Native/DuskDovi/**', 'project.yml') }}
       # The iOS 27 SDK is only needed for this call, for the folding iPhone.
-      # GitHub's Xcode 27 machines were never free, so build without it.
+      # GitHub's Xcode 27 machines are Apple-chip only, so build without it.
       - run: sed -i '' 's/toolbarVerticalBehavior(\.disabled)/self/' Dusk/Sources/Features/Player/PlayerSelectionSheet.swift Dusk/Sources/Features/Player/PlayerView.swift
       - run: ./ci_scripts/ci_post_clone.sh
       - run: brew install xcodegen && xcodegen generate
