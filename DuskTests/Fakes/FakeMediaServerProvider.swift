@@ -27,6 +27,8 @@ final class FakeMediaServerProvider: MediaServerProvider {
     var libraries: [Library] = []
     /// Library listings, by library id.
     var libraryItems: [String: [MediaItem]] = [:]
+    /// Thrown by the library name reads when set.
+    var namesError: (any Error)?
     /// Folder listings in server order, by folder id ("" is the root).
     var folderEntries: [String: [LibraryFolderEntry]] = [:]
     /// By item id.
@@ -64,6 +66,10 @@ final class FakeMediaServerProvider: MediaServerProvider {
 
     func record(_ call: String) {
         calls.append(call)
+    }
+
+    func forgetCalls() {
+        calls = []
     }
 
     func recordWatched(_ watched: Bool, item: MediaItemID) {
@@ -222,6 +228,24 @@ struct FakeSeerrAuth: SeerrAuthProviding {
 }
 
 // MARK: - Catalog
+
+extension FakeCatalog: LibraryNameProviding {
+    /// `libraryItems`, taken to be newest first.
+    func names(libraryID: String, start: Int, size: Int) async throws -> LibraryNamePage {
+        server.record("names(\(start),\(size))")
+        if let error = server.namesError { throw error }
+        let all = server.libraryItems[libraryID] ?? []
+        let page = start < all.count ? all[start..<min(all.count, start + size)] : []
+        return LibraryNamePage(
+            names: page.map { LibraryName(id: $0.itemID, title: $0.title) }, start: start, totalSize: all.count
+        )
+    }
+
+    func items(libraryID: String, ids: [String]) async throws -> [MediaItem] {
+        server.record("itemsByID(\(ids.count))")
+        return (server.libraryItems[libraryID] ?? []).filter { ids.contains($0.itemID) }
+    }
+}
 
 @MainActor
 struct FakeCatalog: CatalogProviding {

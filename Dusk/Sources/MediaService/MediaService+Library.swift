@@ -116,6 +116,30 @@ extension MediaService {
         return Dictionary(folders.map { ($0.title, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
+    // MARK: - Name search
+
+    /// Whether the library's names can be searched on the device.
+    func offersNameSearch(in library: Library) -> Bool {
+        (try? nameProvider(for: library)) != nil && offersFolders(in: library)
+    }
+
+    /// One page of the library's names, most recently added first.
+    func libraryNamePage(in library: Library, start: Int, size: Int) async throws -> LibraryNamePage {
+        try await nameProvider(for: library).names(libraryID: library.key, start: start, size: size)
+    }
+
+    /// The library's items with these ids, in any order.
+    func libraryItems(in library: Library, ids: [String]) async throws -> [MediaItem] {
+        try await nameProvider(for: library).items(libraryID: library.key, ids: ids)
+    }
+
+    private func nameProvider(for library: Library) throws -> any LibraryNameProviding {
+        guard let provider = catalog(on: try resolveServerID(library.serverID)) as? any LibraryNameProviding else {
+            throw MediaServiceError.noServerConnected
+        }
+        return provider
+    }
+
     /// The Filters sheet's fields for the library.
     func libraryFilterFields(in library: Library, includesCollection: Bool) async throws -> [LibraryFilterField] {
         try await catalog(on: resolveServerID(library.serverID))

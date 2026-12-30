@@ -119,6 +119,11 @@ struct LibraryItemsView: View {
         .sheet(isPresented: $showsFilters) {
             LibraryFiltersSheet(viewModel: viewModel) { showsFilters = false }
         }
+        .toolbar {
+            if media.offersNameSearch(in: viewModel.library) {
+                ToolbarItem(placement: .topBarTrailing) { LibraryNameSearchToolbarLink(library: viewModel.library) }
+            }
+        }
         #endif
         .task {
             await viewModel.loadItems()

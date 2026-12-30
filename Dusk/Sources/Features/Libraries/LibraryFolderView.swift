@@ -25,6 +25,11 @@ struct LibraryFolderView: View {
             .macUILibraryPageTitle(folder.title)
             #else
             .duskNavigationTitle(folder.title)
+            .toolbar {
+                if media.offersNameSearch(in: library) {
+                    ToolbarItem(placement: .topBarTrailing) { LibraryNameSearchToolbarLink(library: library) }
+                }
+            }
             #endif
             .duskNavigationBarTitleDisplayModeLarge()
         #endif
@@ -321,7 +326,7 @@ extension LibraryFolderEntry {
     }
 }
 
-private enum LibraryFolderRowMetrics {
+enum LibraryFolderRowMetrics {
     /// The page margin the title, the chips and the grid share.
     static var margin: CGFloat { DuskPosterMetrics.gridHorizontalPadding }
 
@@ -359,7 +364,7 @@ private enum LibraryFolderRowMetrics {
 
 /// A folder or file row: icon or still, name, one secondary line, and a
 /// checkmark once watched.
-private struct LibraryFolderRowLabel: View {
+struct LibraryFolderRowLabel: View {
     @Environment(MediaService.self) private var media
 
     let entry: LibraryFolderEntry

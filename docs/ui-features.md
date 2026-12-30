@@ -1067,6 +1067,15 @@ in Dusk. Read this with `docs/codebase-map.md`, `STYLE.md`, `docs/data-layer.md`
     chip has to outlive the choice made in its menu, or focus falls to the tab bar.
   - Files play through the folder in its order, episodes included (see "Play-through
     lists"); the queue holds the rows loaded so far and ends with the folder.
+- **Name search** (iPhone and iPad, `LibraryNameSearchView`): the magnifier on a library's
+  page and in its folders searches that library's names, also when the server keeps the
+  library out of global search; its titles still never show up in the Search screen. The
+  server's title filter only finds the starts of words in the order typed, so the app reads
+  all names once (`LibraryNameProviding`, Plex only), keeps them in Caches
+  (`LibraryNameStore`) and matches on the device (`LibraryNameIndex`: every typed word,
+  anywhere, in any order). Opening the page checks the newest 500 names and the library's
+  count, and reads all names again when they don't add up or after a day. Results are
+  newest first; their items are fetched as rows are listed.
 - The grid's **Unwatched** chip (between Genre and Sort) is a one-tap filter, remembered
   per library (`LibraryUnwatchedFilterStore`, keyed on `Library.id`) and applied to
   that library's genre and collection grids too. `LibraryUnwatchedFilter` sends

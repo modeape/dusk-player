@@ -29,10 +29,10 @@ jobs:
           path: |
             Frameworks/*.xcframework
           key: frameworks-${{ hashFiles('ci_scripts/install_*.sh', 'scripts/build_dusk_dovi_xcframework.sh', 'Native/DuskDovi/**', 'project.yml') }}
-      # Only the folder tests and the files they use: other tests are too
+      # Only the folder and name search tests and the files they use: other tests are too
       # complex for this Xcode's compiler, and would not run here anyway.
       - run: |
-          find DuskTests -name '*.swift' ! -name LibraryFoldersTests.swift ! -name FakeMediaServerProvider.swift \
+          find DuskTests -name '*.swift' ! -name LibraryFoldersTests.swift ! -name LibraryNameSearchTests.swift ! -name FakeMediaServerProvider.swift \
             ! -name JellyfinAccountTests.swift ! -name JellyfinPreferencesTests.swift -delete
       - name: Generate the project
         run: |
@@ -47,7 +47,7 @@ jobs:
           xcodebuild -project Dusk.xcodeproj -scheme Dusk -configuration Debug \
             -destination "platform=iOS Simulator,id=$device" -derivedDataPath build/dd \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES -parallel-testing-enabled NO \
-            -only-testing:DuskTests/LibraryFoldersTests test | tee test.log | grep -E 'error:|✔|✘|Test run|\*\* '
+            -only-testing:DuskTests/LibraryFoldersTests -only-testing:DuskTests/LibraryNameSearchTests test | tee test.log | grep -E 'error:|✔|✘|Test run|\*\* '
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

@@ -18,6 +18,10 @@ enum AppNavigationRoute: Hashable {
     case libraryFolder(library: Library, folder: LibraryFolder)
     /// The folder a video's file is in, looked up when the page opens.
     case containingFolder(of: MediaItemID)
+    #if os(iOS)
+    /// Search by name inside one library (`LibraryNameSearchView`).
+    case libraryNameSearch(Library)
+    #endif
     case photoAlbum(PhotoAlbumRoute)
     case hub(HomeRow)
     /// A Plex playlist, on its own server.
@@ -149,6 +153,10 @@ struct AppNavigationDestinationView: View {
             LibraryFolderView(library: library, folder: folder, media: media)
         case let .containingFolder(id):
             ContainingFolderView(id: id, media: media)
+        #if os(iOS)
+        case let .libraryNameSearch(library):
+            LibraryNameSearchView(library: library, media: media)
+        #endif
         case .libraryRecommendations(let library):
             LibraryRecommendationsView(
                 library: library,
