@@ -1071,11 +1071,17 @@ in Dusk. Read this with `docs/codebase-map.md`, `STYLE.md`, `docs/data-layer.md`
   page and in its folders searches that library's names, also when the server keeps the
   library out of global search; its titles still never show up in the Search screen. The
   server's title filter only finds the starts of words in the order typed, so the app reads
-  all names once (`LibraryNameProviding`, Plex only), keeps them in Caches
-  (`LibraryNameStore`) and matches on the device (`LibraryNameIndex`: every typed word,
-  anywhere, in any order). Opening the page checks the newest 500 names and the library's
-  count, and reads all names again when they don't add up or after a day. Results are
-  newest first; their items are fetched as rows are listed.
+  all names once with their length and folder (`LibraryNameProviding`, Plex only), keeps
+  them in Caches (`LibraryNameStore`) and matches on the device (`LibraryNameIndex`).
+  - Every typed word has to be in the name or its folder's, anywhere and in any order, and
+    one of them in the name. A folder's name alone lists the folder above the videos; it
+    opens through `.containingFolder`. Folders are shown below the library root's own
+    subfolder ("Trip", "Trip / Day 1").
+  - Unwatched, Filters (the grid's sheet, through `LibraryFiltering`) and Sort sit above the
+    results. The server is asked which matches pass the filters, a thousand ids at a time;
+    sorting is the app's. Neither is remembered.
+  - Opening the page checks the newest 500 names and the library's count, and reads all
+    names again when they don't add up or after a day. Rows' items are fetched as listed.
 - The grid's **Unwatched** chip (between Genre and Sort) is a one-tap filter, remembered
   per library (`LibraryUnwatchedFilterStore`, keyed on `Library.id`) and applied to
   that library's genre and collection grids too. `LibraryUnwatchedFilter` sends

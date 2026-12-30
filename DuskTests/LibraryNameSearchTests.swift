@@ -38,14 +38,58 @@ struct LibraryNameSearchTests {
         #expect(found("の海", in: titles) == [titles[3]])
     }
 
+    @Test func foldersAreFoundAndNarrow() {
+        func name(_ id: String, _ title: String, in folder: String?) -> LibraryName {
+            LibraryName(id: id, title: title, folder: folder)
+        }
+        let index = LibraryNameIndex([
+            name("1", "Beach", in: "All/Jane Doe"), name("2", "Harbour", in: "All/Jane Doe"),
+            name("3", "Beach", in: "All/John 10"), name("4", "Jane at sea", in: "All/John 2"),
+            name("5", "Beach", in: "Loose"), name("6", "Beach", in: nil), name("7", "Beach", in: "All/Jane Doe/Day 1"),
+        ])
+        func videos(_ query: String) -> [String] { index.matches(query).map(\.id) }
+        func folders(_ query: String) -> [String] { index.matchingFolders(query).map { "\($0.name) \($0.videoCount)" } }
+
+        // A folder's name finds the folder; its videos need a word of their own.
+        #expect(videos("jane") == ["4"])
+        #expect(folders("jane") == ["Jane Doe 2", "Jane Doe / Day 1 1"])
+        #expect(videos("beach jane") == ["1", "7"])
+        #expect(videos("doe har") == ["2"])
+        #expect(folders("john") == ["John 2 1", "John 10 1"])
+        #expect(index.matchingFolders("john").map(\.videoID) == ["4", "3"])
+        // The subfolder nearly everything is in isn't part of the name.
+        #expect(videos("all beach").isEmpty)
+        #expect(folders("all").isEmpty)
+        #expect(folders("loose") == ["Loose 1"])
+        #expect(folders("").isEmpty)
+    }
+
     // MARK: Plex
+
+    @Test func plexFoldersAreRelativeToTheLibrary() {
+        func folder(_ file: String, _ roots: String...) -> String? { PlexCatalog.folder(of: file, below: roots) }
+        #expect(folder("/media/disk/All/Trip/a.mp4", "/media/disk") == "All/Trip")
+        #expect(folder("/media/disk/All/Trip/a.mp4", "/media/disk/", "/media/disk/All") == "Trip")
+        #expect(folder("/media/disk/a.mp4", "/media/disk") == nil)
+        #expect(folder("/media/disk2/All/a.mp4", "/media/disk") == nil)
+        #expect(folder(#"H:\raw\All\Trip\a.mp4"#, #"H:\raw"#) == "All/Trip")
+        #expect(folder("a.mp4", "/media/disk") == nil)
+    }
 
     @Test func plexAsksTheLibraryItself() async throws {
         let transport = PlexSubtitleSearchRequestTests.RecordingTransport()
         let catalog = PlexCatalog(serverID: "machine", transport: transport)
-        transport.response = Data(#"{"MediaContainer":{"size":2,"totalSize":9,"Metadata":[{"ratingKey":"3","title":"C","addedAt":5},{"ratingKey":"2","title":"B"}]}}"#.utf8)
+        transport.response = Data(#"""
+            {"MediaContainer":{"size":2,"totalSize":9,
+              "Directory":[{"key":"1","Location":[{"path":"/tv"}]},{"key":"7","Location":[{"id":1,"path":"/media/disk"}]}],
+              "Metadata":[
+                {"ratingKey":"3","title":"C","duration":65000,"Media":[{"Part":[{"file":"/media/disk/All/Trip/c.mp4"}]}]},
+                {"ratingKey":"2","title":"B"}]}}
+            """#.utf8)
         let page = try await catalog.names(libraryID: "7", start: 4, size: 2)
-        #expect(page.names == [LibraryName(id: "3", title: "C"), LibraryName(id: "2", title: "B")])
+        #expect(page.names == [
+            LibraryName(id: "3", title: "C", duration: 65000, folder: "All/Trip"), LibraryName(id: "2", title: "B"),
+        ])
         #expect(page.nextStart == 6)
         #expect(page.hasMore)
 
@@ -54,11 +98,19 @@ struct LibraryNameSearchTests {
         #expect(items.map(\.id) == [MediaItemID(serverID: "machine", itemID: "3")])
         #expect(items.first?.isClip == true)
 
-        #expect(transport.calls.map(\.path) == ["/library/sections/7/all", "/library/sections/7/all"])
-        #expect(transport.calls.first?.query?.contains(URLQueryItem(name: "sort", value: "addedAt:desc")) == true)
+        #expect(transport.calls.map(\.path) == ["/library/sections", "/library/sections/7/all", "/library/sections/7/all"])
+        #expect(transport.calls[1].query?.contains(URLQueryItem(name: "sort", value: "addedAt:desc")) == true)
         #expect(transport.calls.last?.query?.contains(URLQueryItem(name: "id", value: "3,2")) == true)
         _ = try await catalog.items(libraryID: "7", ids: [])
-        #expect(transport.calls.count == 2)
+        #expect(transport.calls.count == 3)
+
+        let passing = try await catalog.ids(
+            ["3", "2"], passing: LibraryFilter(watchStatus: .unwatched, choices: ["year": "2024"]), libraryID: "7", kind: .video
+        )
+        #expect(passing == ["3"])
+        for item in [("id", "3,2"), ("unwatched", "1"), ("year", "2024"), ("X-Plex-Container-Size", "2")] {
+            #expect(transport.calls.last?.query?.contains(URLQueryItem(name: item.0, value: item.1)) == true)
+        }
     }
 
     // MARK: View model
@@ -123,8 +175,13 @@ struct LibraryNameSearchTests {
         )
     }
 
-    private func clip(_ number: Int, on serverID: String, title: String? = nil) -> MediaItem {
-        FakeMedia.item(serverID: serverID, itemID: "\(number)", type: .clip, title: title ?? "Clip \(number)")
+    private func clip(
+        _ number: Int, on serverID: String, title: String? = nil, duration: Int? = nil, playCount: Int? = nil
+    ) -> MediaItem {
+        FakeMedia.item(
+            serverID: serverID, itemID: "\(number)", type: .clip, title: title ?? "Clip \(number)",
+            duration: duration, playCount: playCount
+        )
     }
 
     @Test func readsEveryNameOnceThenOnlyTheNewOnes() async throws {
@@ -135,12 +192,12 @@ struct LibraryNameSearchTests {
         // Typed before the names arrive: the results follow by themselves.
         let first = setup.model()
         first.query = "clip 31"
-        #expect(first.matches.isEmpty)
+        #expect(first.results.isEmpty)
         #expect(!first.hasAllNames)
         await setup.load(first)
         #expect(first.hasAllNames)
         #expect(first.nameCount == 3200)
-        #expect(first.matches.first?.title == "Clip 3199")
+        #expect(first.results.first?.title == "Clip 3199")
         #expect(setup.requests() == ["names(0,3000)", "names(3000,3000)"])
 
         // The next visit takes the kept names and asks for recent ones only.
@@ -151,7 +208,7 @@ struct LibraryNameSearchTests {
         setup.fake.libraryItems["lib"]?.insert(clip(9000, on: serverID, title: "Brand New"), at: 0)
         await setup.load(second)
         second.query = "new"
-        #expect(second.matches.map(\.id) == ["9000"])
+        #expect(second.results.map(\.id) == ["9000"])
         #expect(setup.requests() == ["names(0,500)"])
         let third = await setup.loaded()
         #expect(third.nameCount == 3201)
@@ -175,20 +232,20 @@ struct LibraryNameSearchTests {
         keep(hoursAgo: 1)
         let recent = await setup.loaded()
         recent.query = "old"
-        #expect(recent.matches.map(\.id) == ["1"])
+        #expect(recent.results.map(\.id) == ["1"])
 
         keep(hoursAgo: 25)
         let stale = await setup.loaded()
         stale.query = "old"
-        #expect(stale.matches.isEmpty)
+        #expect(stale.results.isEmpty)
         stale.query = "clip"
-        #expect(stale.matches.map(\.id) == ["1", "0"])
+        #expect(stale.results.map(\.id) == ["1", "0"])
 
         keep(hoursAgo: 25)
         setup.fake.namesError = FakeProviderError.notFound("server")
         let offline = await setup.loaded()
         offline.query = "old"
-        #expect(offline.matches.map(\.id) == ["1"])
+        #expect(offline.results.map(\.id) == ["1"])
         #expect(offline.error != nil)
         #expect(offline.hasAllNames)
     }
@@ -198,7 +255,7 @@ struct LibraryNameSearchTests {
         defer { setup.tearDown() }
         let model = await setup.loaded()
         model.query = "clip"
-        #expect(model.matches.count == 180)
+        #expect(model.results.count == 180)
         #expect(model.rows.count == 50)
         await model.loadItems()
         #expect(model.items.count == 50)
@@ -215,6 +272,74 @@ struct LibraryNameSearchTests {
         // Another query starts at its top again.
         model.query = "clip 1"
         #expect(model.rows.count == 50)
+    }
+
+    @Test func filtersOnTheServerAndSortsHere() async throws {
+        let setup = setUp(count: 0)
+        defer { setup.tearDown() }
+        let serverID = setup.fake.descriptor.id
+        setup.fake.libraryItems["lib"] = [
+            clip(5, on: serverID, title: "Clip 10", duration: 5000), clip(4, on: serverID, title: "Clip 9", duration: 9000, playCount: 1),
+            clip(3, on: serverID, title: "Clip 2"), clip(2, on: serverID, title: "Clip 1", duration: 7000),
+            clip(1, on: serverID, title: "Other", duration: 1000),
+        ]
+        setup.fake.nameFolders = ["5": "All/Trip", "1": "All/Clips"]
+        let model = await setup.loaded()
+        func ids() -> [String] { model.results.map(\.id) }
+
+        model.query = "clip"
+        #expect(ids() == ["5", "4", "3", "2"])
+        #expect(model.results.first?.folderName == "Trip")
+        #expect(model.folders.map(\.name) == ["Clips"])
+        model.selectSort(LibrarySortOption(.duration))
+        #expect(ids() == ["4", "2", "5", "3"])
+        model.selectSort(LibrarySortOption(.duration, descending: false))
+        #expect(ids() == ["5", "2", "4", "3"])
+        model.selectSort(.titleAscending)
+        #expect(ids() == ["2", "3", "4", "5"])
+        model.selectSort(LibrarySortOption(.addedAt, descending: false))
+        #expect(ids() == ["2", "3", "4", "5"])
+        model.selectSort(LibraryNameSearchViewModel.defaultSort)
+
+        setup.fake.forgetCalls()
+        model.applyFilters(LibraryFilterState(watchStatus: .unwatched))
+        #expect(ids().isEmpty)
+        #expect(model.isFiltering)
+        await model.filterMatches()
+        #expect(ids() == ["5", "3", "2"])
+        #expect(!model.isFiltering)
+        #expect(setup.fake.calls == ["passing(4)"])
+
+        // Typing on only narrows what was already asked about.
+        model.query = "clip 1"
+        #expect(ids() == ["5", "2"])
+        await model.filterMatches()
+        #expect(setup.fake.calls == ["passing(4)"])
+
+        // Watched meanwhile: gone once the page is back.
+        setup.fake.libraryItems["lib"]?[0] = clip(5, on: serverID, title: "Clip 10", duration: 5000, playCount: 1)
+        await model.refresh()
+        #expect(ids() == ["2"])
+
+        setup.fake.namesError = FakeProviderError.notFound("server")
+        model.query = "other"
+        await model.filterMatches()
+        #expect(model.filterError != nil)
+        model.applyFilters(LibraryFilterState())
+        #expect(ids() == ["1"])
+        #expect(model.filterError == nil)
+        #expect(!model.isFiltering)
+    }
+
+    @Test func namesKeptByAnOlderVersionAreReadAgain() throws {
+        let store = LibraryNameStore(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        let name = LibraryName(id: "1", title: "A", duration: 5, folder: "All/B")
+        store.save(.init(readAt: .now, names: [name]), libraryID: "s|1")
+        #expect(store.load(libraryID: "s|1")?.names == [name])
+        let file = store.directory.appending(path: "s-1.json")
+        try Data(#"{"readAt":1,"names":[{"id":"1","title":"A"}]}"#.utf8).write(to: file)
+        #expect(store.load(libraryID: "s|1") == nil)
     }
 
     @Test func offeredWhereNamesAndFoldersAre() {

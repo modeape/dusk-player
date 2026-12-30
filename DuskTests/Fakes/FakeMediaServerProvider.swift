@@ -27,6 +27,8 @@ final class FakeMediaServerProvider: MediaServerProvider {
     var libraries: [Library] = []
     /// Library listings, by library id.
     var libraryItems: [String: [MediaItem]] = [:]
+    /// `LibraryName.folder`, by item id.
+    var nameFolders: [String: String] = [:]
     /// Thrown by the library name reads when set.
     var namesError: (any Error)?
     /// Folder listings in server order, by folder id ("" is the root).
@@ -237,13 +239,26 @@ extension FakeCatalog: LibraryNameProviding {
         let all = server.libraryItems[libraryID] ?? []
         let page = start < all.count ? all[start..<min(all.count, start + size)] : []
         return LibraryNamePage(
-            names: page.map { LibraryName(id: $0.itemID, title: $0.title) }, start: start, totalSize: all.count
+            names: page.map {
+                LibraryName(id: $0.itemID, title: $0.title, duration: $0.duration, folder: server.nameFolders[$0.itemID])
+            },
+            start: start, totalSize: all.count
         )
     }
 
     func items(libraryID: String, ids: [String]) async throws -> [MediaItem] {
         server.record("itemsByID(\(ids.count))")
         return (server.libraryItems[libraryID] ?? []).filter { ids.contains($0.itemID) }
+    }
+
+    /// Knows the watch state only.
+    func ids(_ ids: [String], passing filter: LibraryFilter, libraryID: String, kind: LibraryKind?) async throws -> Set<String> {
+        server.record("passing(\(ids.count))")
+        if let error = server.namesError { throw error }
+        let passing = (server.libraryItems[libraryID] ?? []).filter {
+            ids.contains($0.itemID) && (filter.watchStatus != .unwatched || !$0.isWatched)
+        }
+        return Set(passing.map(\.itemID))
     }
 }
 

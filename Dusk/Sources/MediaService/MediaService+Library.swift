@@ -133,6 +133,12 @@ extension MediaService {
         try await nameProvider(for: library).items(libraryID: library.key, ids: ids)
     }
 
+    /// Which of the library's items with these ids pass `filter`.
+    func libraryItemIDs(_ ids: [String], in library: Library, passing filter: LibraryFilter) async throws -> Set<String> {
+        try await nameProvider(for: library)
+            .ids(ids, passing: filter, libraryID: library.key, kind: library.libraryType)
+    }
+
     private func nameProvider(for library: Library) throws -> any LibraryNameProviding {
         guard let provider = catalog(on: try resolveServerID(library.serverID)) as? any LibraryNameProviding else {
             throw MediaServiceError.noServerConnected

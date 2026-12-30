@@ -1,16 +1,28 @@
 import SwiftUI
 
+/// What the Filters sheet edits: the library grid's filters or name search's.
+@MainActor
+protocol LibraryFiltering: AnyObject {
+    var filterState: LibraryFilterState { get }
+    var availableFilterFields: [LibraryFilterField] { get }
+    var watchStatusOptions: [LibraryWatchStatus] { get }
+    func filterValues(for field: LibraryFilterField) async -> [LibraryFilterChoice]
+    func applyFilters(_ state: LibraryFilterState) async
+}
+
+extension LibraryItemsViewModel: LibraryFiltering {}
+
 /// The library grid's Filters sheet: watch state plus Plex's own section
 /// filters (decade, resolution, HDR, audio language, people, …), combined.
 /// Edits a draft and applies it once, on Done, so picking three filters
 /// costs one reload, not three.
 struct LibraryFiltersSheet: View {
-    let viewModel: LibraryItemsViewModel
+    let viewModel: any LibraryFiltering
     let dismiss: () -> Void
 
     @State private var draft: LibraryFilterState
 
-    init(viewModel: LibraryItemsViewModel, dismiss: @escaping () -> Void) {
+    init(viewModel: any LibraryFiltering, dismiss: @escaping () -> Void) {
         self.viewModel = viewModel
         self.dismiss = dismiss
         _draft = State(initialValue: viewModel.filterState)
@@ -173,7 +185,7 @@ private struct LibraryFilterCheckRow: View {
 /// (actors and studios run into the thousands).
 private struct LibraryFilterValuesView: View {
     let field: LibraryFilterField
-    let viewModel: LibraryItemsViewModel
+    let viewModel: any LibraryFiltering
     @Binding var draft: LibraryFilterState
 
     @Environment(\.dismiss) private var dismiss
