@@ -183,6 +183,13 @@ struct LibraryFolderList<Header: View>: View {
                     .listRowBackground(Color.clear)
             }
 
+            if viewModel.hasFiles {
+                controls
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            }
+
             if viewModel.entries.isEmpty {
                 LibraryFolderStateView(viewModel: viewModel)
                     .frame(maxWidth: .infinity)
@@ -215,24 +222,19 @@ struct LibraryFolderList<Header: View>: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .toolbar {
-            if viewModel.hasFiles {
-                ToolbarItem(placement: .topBarTrailing) { sortMenu }
-            }
-        }
     }
 
-    private var sortMenu: some View {
-        Menu {
-            LibrarySortMenuSections(
-                fields: LibraryFolderSort.fields,
-                selected: viewModel.sort,
-                defaultTitle: "Folder Order"
-            ) { sort in
-                Task { await viewModel.selectSort(sort) }
-            }
-        } label: {
-            Label("Sort", systemImage: "arrow.up.arrow.down")
+    /// The files' filters and sort. Subfolders stay listed whatever is on.
+    private var controls: some View {
+        LibraryFilterControls(
+            viewModel: viewModel,
+            offersFilters: viewModel.offersFilters,
+            sortFields: LibraryFolderSort.fields,
+            sort: viewModel.sort,
+            defaultSortTitle: "Folder Order",
+            isDefaultSort: viewModel.sort == nil
+        ) { sort in
+            Task { await viewModel.selectSort(sort) }
         }
     }
     #endif
@@ -271,6 +273,12 @@ private struct LibraryFolderStateView: View {
             FeatureErrorView(message: error) {
                 Task { await viewModel.reload() }
             }
+        } else if viewModel.hasLoaded, !viewModel.filterState.isEmpty {
+            FeatureEmptyStateView(
+                systemImage: "film.stack",
+                title: "No matching videos",
+                message: "Try other filters, or turn them off to see everything."
+            )
         } else if viewModel.hasLoaded {
             FeatureEmptyStateView(systemImage: "folder", title: "This folder is empty")
         } else {

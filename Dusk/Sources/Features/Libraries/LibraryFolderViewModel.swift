@@ -2,10 +2,10 @@ import Foundation
 
 /// One folder of a library (the library's root when `folder` is nil): paged
 /// subfolders and files in the server's fixed order, or all of them at once
-/// in the picked sort.
+/// when sorted or filtered.
 @MainActor
 @Observable
-final class LibraryFolderViewModel {
+final class LibraryFolderViewModel: LibraryFiltering {
     private let media: MediaService
     let library: Library
     let folder: LibraryFolder?
@@ -16,6 +16,13 @@ final class LibraryFolderViewModel {
     private(set) var error: String?
     private(set) var hasMore = false
     private(set) var sort: LibrarySortOption?
+    /// The folder's files are listed beside its subfolders, or alone. Stays
+    /// on when the filters leave none of them.
+    private(set) var hasFiles = false
+    /// Only for this page, so that no folder seems to miss videos later.
+    private(set) var filterState = LibraryFilterState()
+    private(set) var availableFilterFields: [LibraryFilterField] = []
+    @ObservationIgnored private var hasLoadedFilterFields = false
 
     private let sortStore: LibraryFolderSortStore
     private let pageSize: Int
@@ -37,9 +44,10 @@ final class LibraryFolderViewModel {
 
     var title: String { folder?.title ?? library.title }
 
-    /// The folder's files are listed beside its subfolders, or alone.
-    var hasFiles: Bool {
-        entries.contains { $0.item != nil }
+    /// The server filters a library's titles, which a show library's files,
+    /// its episodes, are not.
+    var offersFilters: Bool {
+        library.libraryType != .show && media.offersNameSearch(in: library)
     }
 
     /// The loaded files in the folder's order, episodes included.
@@ -59,7 +67,35 @@ final class LibraryFolderViewModel {
         } else {
             await reload()
         }
+        await loadFilterFieldsIfNeeded()
     }
+
+    // MARK: Filters
+
+    var watchStatusOptions: [LibraryWatchStatus] {
+        LibraryWatchStatus.options(for: library.libraryType)
+    }
+
+    func filterValues(for field: LibraryFilterField) async -> [LibraryFilterChoice] {
+        (try? await media.libraryFilterChoices(for: field, in: library)) ?? []
+    }
+
+    func applyFilters(_ state: LibraryFilterState) async {
+        guard state != filterState else { return }
+        filterState = state
+        await reload()
+    }
+
+    private func loadFilterFieldsIfNeeded() async {
+        guard hasFiles, offersFilters, !hasLoadedFilterFields else { return }
+        guard let fields = try? await media.libraryFilterFields(
+            in: library, includesCollection: library.libraryType != .video
+        ) else { return }
+        hasLoadedFilterFields = true
+        availableFilterFields = fields
+    }
+
+    // MARK: Listing
 
     /// Nil is the server's own order.
     func selectSort(_ sort: LibrarySortOption?) async {
@@ -77,12 +113,14 @@ final class LibraryFolderViewModel {
         error = nil
         defer { if current == generation { isLoading = false } }
         do {
-            let pages = try await loadPages(firstSize: pageSize)
+            let listing = try await loadListing(firstSize: pageSize)
             guard current == generation else { return }
-            show(pages)
+            show(listing)
         } catch {
             // Leaving the page cancels its load; coming back starts it again.
             guard current == generation, !Task.isCancelled else { return }
+            // Rows the filters may not let through must not stay.
+            if !filterState.isEmpty { entries = [] }
             self.error = error.localizedDescription
         }
     }
@@ -95,9 +133,9 @@ final class LibraryFolderViewModel {
         generation += 1
         let current = generation
         isLoadingMore = false
-        guard let pages = try? await loadPages(firstSize: max(nextStart, pageSize)),
+        guard let listing = try? await loadListing(firstSize: max(nextStart, pageSize)),
               current == generation else { return }
-        show(pages)
+        show(listing)
     }
 
     func loadMoreIfNeeded(currentEntry entry: LibraryFolderEntry) async {
@@ -121,21 +159,41 @@ final class LibraryFolderViewModel {
         await refresh()
     }
 
-    /// The first page, and for a sort every page after it: the order is only
-    /// known once all rows are.
-    private func loadPages(firstSize: Int) async throws -> [LibraryFolderPage] {
-        guard sort != nil else {
-            return [try await media.libraryFolderPage(in: library, folder: folder, start: 0, size: firstSize)]
-        }
-        return try await media.allLibraryFolderPages(in: library, folder: folder)
+    private struct Listing {
+        let pages: [LibraryFolderPage]
+        /// The files that pass the filters; nil without any.
+        var passing: Set<String>?
     }
 
-    private func show(_ pages: [LibraryFolderPage]) {
+    /// The first page, and for a sort or filter every page after it: what
+    /// comes first is only known once all rows are.
+    private func loadListing(firstSize: Int) async throws -> Listing {
+        guard sort != nil || !filterState.isEmpty else {
+            return Listing(pages: [try await media.libraryFolderPage(in: library, folder: folder, start: 0, size: firstSize)])
+        }
+        let state = filterState
+        let pages = try await media.allLibraryFolderPages(in: library, folder: folder)
+        guard !state.isEmpty else { return Listing(pages: pages) }
+        // The server can't filter a folder, but it can filter its files.
+        var passing: Set<String> = []
+        for page in pages {
+            let ids = page.entries.compactMap(\.item?.itemID)
+            guard !ids.isEmpty else { continue }
+            passing.formUnion(try await media.libraryItemIDs(ids, in: library, passing: state.libraryFilter))
+        }
+        return Listing(pages: pages, passing: passing)
+    }
+
+    private func show(_ listing: Listing) {
         hasLoaded = true
         error = nil
         entries = []
-        for page in pages {
+        hasFiles = false
+        for page in listing.pages {
             append(page)
+        }
+        if let passing = listing.passing {
+            entries.removeAll { entry in entry.item.map { !passing.contains($0.itemID) } ?? false }
         }
         if let sort {
             entries = LibraryFolderSort.sorted(entries, by: sort)
@@ -145,6 +203,7 @@ final class LibraryFolderViewModel {
     private func append(_ page: LibraryFolderPage) {
         var listed = Set(entries.map(\.id))
         entries += page.entries.filter { listed.insert($0.id).inserted }
+        hasFiles = hasFiles || page.entries.contains { $0.item != nil }
         nextStart = page.nextStart
         hasMore = page.hasMore
     }

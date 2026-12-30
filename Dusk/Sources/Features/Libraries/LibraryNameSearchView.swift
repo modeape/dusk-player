@@ -20,7 +20,6 @@ struct LibraryNameSearchView: View {
     @State private var viewModel: LibraryNameSearchViewModel
     @State private var isSearchPresented = false
     @State private var hasAppeared = false
-    @State private var showsFilters = false
     @State private var showsAllFolders = false
 
     init(library: Library, media: MediaService) {
@@ -31,13 +30,17 @@ struct LibraryNameSearchView: View {
         ZStack {
             Color.duskBackground.ignoresSafeArea()
             VStack(spacing: 0) {
-                controls
+                LibraryFilterControls(
+                    viewModel: viewModel,
+                    sortFields: LibraryNameSearchViewModel.sortFields,
+                    sort: viewModel.sort,
+                    isDefaultSort: viewModel.sort == LibraryNameSearchViewModel.defaultSort
+                ) { sort in
+                    if let sort { viewModel.selectSort(sort) }
+                }
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        }
-        .sheet(isPresented: $showsFilters) {
-            LibraryFiltersSheet(viewModel: viewModel) { showsFilters = false }
         }
         .duskNavigationTitle(viewModel.library.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -82,66 +85,6 @@ struct LibraryNameSearchView: View {
 
     private func refreshRows() {
         Task { await viewModel.refresh() }
-    }
-
-    // MARK: Filters and sort
-
-    private var controls: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                let isUnwatched = viewModel.filterState.watchStatus == .unwatched
-                chip("Unwatched", systemImage: isUnwatched ? "checkmark.circle.fill" : "circle", isOn: isUnwatched) {
-                    var state = viewModel.filterState
-                    state.watchStatus = isUnwatched ? .all : .unwatched
-                    viewModel.applyFilters(state)
-                }
-
-                let count = viewModel.filterState.activeCount
-                chip(count > 0 ? "Filters \u{00B7} \(count)" : "Filters", systemImage: "slider.horizontal.3", isOn: count > 0) {
-                    showsFilters = true
-                }
-
-                Menu {
-                    LibrarySortMenuSections(
-                        fields: LibraryNameSearchViewModel.sortFields, selected: viewModel.sort
-                    ) { sort in
-                        if let sort { viewModel.selectSort(sort) }
-                    }
-                } label: {
-                    BrowseChipMenuLabel(
-                        value: viewModel.sort.title,
-                        systemImage: "arrow.up.arrow.down.circle",
-                        isActive: viewModel.sort != LibraryNameSearchViewModel.defaultSort,
-                        accessibilityTitle: "Sort"
-                    )
-                }
-            }
-            .padding(.horizontal, LibraryFolderRowMetrics.margin)
-            .padding(.vertical, 8)
-        }
-    }
-
-    /// The library page's filter chip.
-    private func chip(
-        _ title: String, systemImage: String, isOn: Bool, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: systemImage)
-                    .font(DuskFont.glyphMedium(ios: .headline))
-                    .foregroundStyle(isOn ? Color.duskBackground : Color.duskTextSecondary)
-                Text(title)
-                    .font(DuskFont.buttonLabel(ios: .subheadline.weight(.medium)).monospacedDigit())
-                    .foregroundStyle(isOn ? Color.duskBackground : Color.duskTextPrimary)
-                    .lineLimit(1)
-            }
-            .browseChipPill(
-                cornerRadius: 18,
-                fill: isOn ? Color.duskTextPrimary : Color.duskSurface,
-                stroke: isOn ? Color.clear : Color.duskTextSecondary.opacity(0.18)
-            )
-        }
-        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
     // MARK: Results

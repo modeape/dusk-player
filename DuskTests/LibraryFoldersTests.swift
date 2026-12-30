@@ -334,6 +334,72 @@ struct LibraryFoldersTests {
         #expect(first.hasMore)
     }
 
+    // MARK: Filters
+
+    @Test func filtersTheFilesAndKeepsSubfolders() async throws {
+        let serverID = "fake-\(UUID().uuidString)"
+        let suiteName = "LibraryFoldersTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let fake = FakeMediaServerProvider(serverID: serverID)
+        func clip(_ id: String, duration: Int, watched: Bool) -> MediaItem {
+            FakeMedia.item(
+                serverID: serverID, itemID: id, type: .clip, title: "Clip \(id)", duration: duration, playCount: watched ? 1 : 0
+            )
+        }
+        func fill(_ clips: [MediaItem]) {
+            fake.libraryItems["lib"] = clips
+            fake.folderEntries["f"] = [.folder(LibraryFolder(id: "a", title: "A"))] + clips.map { .item($0) }
+        }
+        fill([
+            clip("1", duration: 5, watched: true), clip("2", duration: 6, watched: false),
+            clip("3", duration: 9, watched: true), clip("4", duration: 8, watched: false),
+        ])
+        let service = makeService(fake)
+        defer { tearDown(service, serverID: serverID) }
+        let model = LibraryFolderViewModel(
+            library: library(serverID: serverID, kind: "movie"), folder: LibraryFolder(id: "f", title: "News"),
+            media: service, pageSize: 2, sortStore: LibraryFolderSortStore(defaults: defaults)
+        )
+        func rows() -> [String] { model.entries.map { $0.item?.itemID ?? "folder" } }
+
+        await model.load()
+        #expect(rows() == ["folder", "1"])
+        #expect(model.offersFilters)
+        #expect(model.hasFiles)
+
+        // Files further down than the first page are found too, and play on.
+        let unwatched = LibraryFilterState(watchStatus: .unwatched)
+        await model.applyFilters(unwatched)
+        #expect(rows() == ["folder", "2", "4"])
+        #expect(!model.hasMore)
+        #expect(model.playThrough?.items.map(\.itemID) == ["2", "4"])
+        await model.selectSort(LibrarySortOption(.duration))
+        #expect(rows() == ["folder", "4", "2"])
+
+        // Watched meanwhile; then none is left, and the filters stay in reach.
+        fill([clip("2", duration: 6, watched: false), clip("4", duration: 8, watched: true)])
+        await model.load()
+        #expect(rows() == ["folder", "2"])
+        fill([clip("2", duration: 6, watched: true)])
+        await model.load()
+        #expect(rows() == ["folder"])
+        #expect(model.hasFiles)
+
+        // Without an answer nothing is listed as if it had passed.
+        fake.namesError = FakeProviderError.notFound("server")
+        await model.reload()
+        #expect(model.entries.isEmpty)
+        #expect(model.error != nil)
+        await model.applyFilters(LibraryFilterState())
+        #expect(rows() == ["folder", "2"])
+        #expect(model.error == nil)
+
+        // A show library's files are episodes, which its filters don't know.
+        let shows = LibraryFolderViewModel(library: library(serverID: serverID, kind: "show"), folder: nil, media: service)
+        #expect(!shows.offersFilters)
+    }
+
     // MARK: Go to Folder
 
     @Test func findsTheFolderOfAFile() async throws {
