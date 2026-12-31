@@ -277,6 +277,64 @@ struct PlaybackFallbackTests {
         #expect(playback.debugInfo?.engine == .avPlayer)
     }
 
+    /// The Atmos remux (HDR needs an HDR display, which a simulator is not),
+    /// direct play when the server declines it, and the server stream of a
+    /// file no engine plays.
+    @Test(arguments: [
+        (#""bitDepth":8,"colorTrc":"bt709""#, "plex.invalid", PlaybackDecision.spatialAudio),
+        (#""bitDepth":8,"colorTrc":"bt709""#, "refuse.plex.invalid", .directPlay),
+        (#""DOVIPresent":true,"DOVIProfile":5,"DOVIBLCompatID":0"#, "video-transcode.plex.invalid", .serverStream),
+    ])
+    func originalAfterAConversionMatchesAFreshStart(
+        videoFields: String, host: String, expected: PlaybackDecision
+    ) async throws {
+        func session() throws -> PlaybackCoordinator {
+            let (playback, _) = try failedHDRRemux(
+                host: host, protocolClass: HDRRemuxDecisionProtocol.self, videoFields: videoFields
+            )
+            playback.rememberedQualityStore.defaults = try #require(UserDefaults(suiteName: "PlaybackFallbackTests"))
+            playback.rememberedQualityStore.remember(.original)
+            return playback
+        }
+        let fresh = try session()
+        defer { fresh.engine?.stop(); fresh.cancelDirectPlayFallbackWatch() }
+        let attemptID = UUID()
+        fresh.currentPlaybackAttemptID = attemptID
+        _ = await fresh.startPlaybackSession(
+            id: MediaItemID(serverID: "hdr-server", itemID: "1"),
+            startPositionOverride: 77, resumeOffsetMilliseconds: nil, selectedMediaID: nil,
+            attemptID: attemptID, preparedDetails: fresh.activeItemDetails
+        )
+
+        let playback = try session()
+        defer { playback.engine?.stop(); playback.cancelDirectPlayFallbackWatch() }
+        let info = try #require(playback.debugInfo)
+        playback.debugInfo = PlaybackDebugInfo(
+            title: "HDR", engine: .avPlayer, decision: .transcode(.p720_3Mbps), media: info.media, part: info.part,
+            attemptID: UUID(), resolverReason: "Converted", sanitizedPlaybackURL: info.sanitizedPlaybackURL
+        )
+        let engine = FailedPlaybackEngine(state: .paused)
+        engine.currentTime = 77
+        playback.engine = engine
+        await playback.chooseQuality(.original)
+
+        #expect(playback.debugInfo?.decision == expected)
+        #expect(playback.debugInfo?.decision == fresh.debugInfo?.decision)
+        #expect(playback.debugInfo?.engine == fresh.debugInfo?.engine)
+        #expect(playback.playbackSource?.url.path == fresh.playbackSource?.url.path)
+        // A server stream names the live tracks where a fresh start leaves
+        // them to the server's selection.
+        let tracks = expected == .serverStream ? [] : ["audioStreamID", "subtitleStreamID"]
+        for name in ["directStream", "directStreamAudio", "maxVideoBitrate"] + tracks {
+            #expect(try fallbackQuery(playback)[name] == fallbackQuery(fresh)[name])
+        }
+        #expect(playback.playbackSource?.startPosition == 77)
+        #expect(playback.playbackSource?.shouldAutoPlay == false)
+        #expect(playback.activeTranscodeSessionID != "failed-remux")
+        #expect(playback.qualitySwitchError == nil)
+        #expect(!playback.isSwitchingQuality)
+    }
+
     private func fallbackQuery(_ playback: PlaybackCoordinator) throws -> [String: String] {
         let url = try #require(playback.playbackSource?.url)
         let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
@@ -335,6 +393,8 @@ struct PlexServerSubtitleTests {
         let server = try JSONDecoder().decode(AccountServer.self, from: Data(#"{"name":"Test","clientIdentifier":"subtitle-server","connections":[]}"#.utf8))
         service.pool.adopt(server: server, baseURL: URL(string: refuses ? "https://refuse.plex.invalid" : "https://plex.invalid")!, token: "test", connection: nil)
         let playback = PlaybackCoordinator(media: service)
+        playback.rememberedQualityStore.defaults = try #require(UserDefaults(suiteName: "PlexServerSubtitleTests"))
+        playback.rememberedQualityStore.remember(.original)
         let details = try JSONDecoder().decode(MediaDetails.self, from: Data(#"""
             {"ratingKey":"1","key":"/library/metadata/1","type":"episode","title":"PGS",
              "Media":[{"id":1,"container":"mkv","videoCodec":"hevc","audioCodec":"dca",
@@ -384,6 +444,66 @@ struct PlexServerSubtitleTests {
         #expect(playback.usesServerTrackSelection)
         #expect(playback.debugInfo?.qualityPreset == .p720_4Mbps)
         #expect(playback.playbackSource?.shouldAutoPlay == false)
+    }
+
+    @Test func onlyAMenuChoiceIsRememberedAndOriginalForgetsIt() async throws {
+        let playback = try playback()
+        defer { playback.engine?.stop(); playback.cancelDirectPlayFallbackWatch() }
+        // The undecodable-audio fallback switches without the menu.
+        await playback.switchQuality(to: .p1080_20Mbps, audioStreamID: "4")
+        #expect(playback.rememberedQualityStore.quality == nil)
+        await playback.chooseQuality(.p720_3Mbps)
+        #expect(playback.debugInfo?.qualityPreset == .p720_3Mbps)
+        #expect(playback.rememberedQualityStore.quality?.preset == .p720_3Mbps)
+        await playback.chooseQuality(.original)
+        #expect(playback.rememberedQualityStore.quality == nil)
+
+        // Original already playing (the choice was not worth converting to).
+        playback.rememberedQualityStore.remember(.p720_3Mbps)
+        await playback.chooseQuality(.original)
+        #expect(playback.rememberedQualityStore.quality == nil)
+    }
+
+    @Test func newPlaybackStartsInTheRememberedQualityAndFallsBackToTheOriginal() async throws {
+        let playback = try playback()
+        defer { playback.engine?.stop(); playback.cancelDirectPlayFallbackWatch() }
+        playback.showPlayer = true
+        playback.rememberedQualityStore.remember(.p720_3Mbps)
+        #expect(await start(playback))
+        #expect(playback.debugInfo?.decision == .transcode(.p720_3Mbps))
+        #expect(try query(playback)["maxVideoBitrate"] == "3000")
+        #expect(playback.usesServerTrackSelection)
+        #expect(playback.isAutomaticDirectPlayFallbackAvailable)
+
+        playback.engine = FailedPlaybackEngine()
+        await playback.performDirectPlayServerStreamFallback()
+        #expect(playback.debugInfo?.qualityPreset == .original)
+        #expect(playback.engine != nil)
+        #expect(playback.loadError == nil)
+        #expect(playback.playbackSource?.startPosition == 42)
+        // A failure is not a choice.
+        #expect(playback.rememberedQualityStore.quality?.preset == .p720_3Mbps)
+    }
+
+    @Test func aDeclinedRememberedQualityStartsTheOriginal() async throws {
+        let playback = try playback(refuses: true)
+        defer { playback.engine?.stop(); playback.cancelDirectPlayFallbackWatch() }
+        playback.rememberedQualityStore.remember(.p720_3Mbps)
+        #expect(await start(playback))
+        #expect(playback.debugInfo?.qualityPreset == .original)
+        #expect(playback.loadError == nil)
+    }
+
+    private func start(_ playback: PlaybackCoordinator) async -> Bool {
+        let attemptID = UUID()
+        playback.currentPlaybackAttemptID = attemptID
+        let outcome = await playback.startPlaybackSession(
+            id: MediaItemID(serverID: "subtitle-server", itemID: "1"),
+            startPositionOverride: 42, resumeOffsetMilliseconds: nil, selectedMediaID: nil,
+            attemptID: attemptID, preparedDetails: playback.activeItemDetails
+        )
+        if case .started = outcome { return true }
+        return false
     }
 
     @Test(arguments: [false, true])

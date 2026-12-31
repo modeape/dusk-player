@@ -159,6 +159,8 @@ extension PlaybackCoordinator {
     ///   - prerollFeature: set only for a fresh Play from the UI. A movie
     ///     starting from the beginning then plays the server's pre-rolls first
     ///     and replays this request once they are done.
+    ///   - ignoresRememberedQuality: start in the original even when a quality
+    ///     chosen in the last day would apply. Set when that quality failed.
     ///   - fetchDeadline: bounds the metadata fetch so a dead server does not
     ///     hold the candidate walk for the full request timeout. nil leaves the
     ///     session's own timeout in charge (the last candidate).
@@ -175,6 +177,7 @@ extension PlaybackCoordinator {
         allowsMovieCopySelection: Bool = false,
         preparedDetails: MediaDetails? = nil,
         prefersMergedMovieProgress: Bool = false,
+        ignoresRememberedQuality: Bool = false,
         fetchDeadline: Duration? = nil
     ) async -> PlaybackSessionOutcome {
         let itemID = id.itemID
@@ -467,6 +470,26 @@ extension PlaybackCoordinator {
                     resolverReason = "AirPlay route selected; Plex receiver-compatible HLS"
                     activeAudioStreamID = audioStreamID
                     activeSubtitleStreamID = subtitleStreamID
+                } else if !ignoresRememberedQuality,
+                          let preset = rememberedQualityStore.quality?.startingPreset(for: media, now: .now),
+                          let stream = await requestRememberedQuality(
+                              preset,
+                              itemID: itemID,
+                              mediaIndex: details.media.firstIndex { $0.id == media.id } ?? 0,
+                              sessionIdentifier: sessionIdentifier,
+                              audioStreamID: rememberedAudio?.id ?? PlayerViewModel.preferredAudioStreamID(
+                                  inPart: part,
+                                  preferredLanguage: preferences.defaultAudioLanguage
+                              ),
+                              subtitleStreamID: startupSubtitleID,
+                              serverID: itemServerID
+                          ) {
+                    playbackURL = stream.url
+                    sanitizedURL = self.media.sanitizedPlaybackURLString(for: stream.url)
+                    playbackDecision = .transcode(preset)
+                    transcodeSessionID = stream.sessionID
+                    engineType = preferences.forceVLCKit ? .vlcKit : .avPlayer
+                    resolverReason = "Quality chosen in the last day: \(preset.displayName)"
                 } else if resolverDecision.requiresServerTranscode {
                     // Delivery ladder: direct play cannot render this media
                     // correctly (Dolby Vision profile 5 or AV1 capability /
@@ -685,9 +708,7 @@ extension PlaybackCoordinator {
             // Server streams are HLS from the Plex transcoder; like manual
             // transcodes they keep the native renderer as the video path.
             let videoEnhancementRequest: VideoEnhancementRequest
-            if case .serverStream = playbackDecision {
-                videoEnhancementRequest = .disabled
-            } else if case .spatialAudio = playbackDecision {
+            if playbackDecision.isServerHLSStream {
                 videoEnhancementRequest = .disabled
             } else if case .airPlay = playbackDecision {
                 videoEnhancementRequest = .disabled
@@ -767,7 +788,7 @@ extension PlaybackCoordinator {
             remuxTrackSelection = playbackDecision.isSpatialAudio
                 ? ExplicitTrackSelection(audioStreamID: activeAudioStreamID, subtitleStreamID: activeSubtitleStreamID)
                 : nil
-            if case .serverStream = playbackDecision {
+            if playbackDecision.isServerHLSStream, !playbackDecision.isSpatialAudio {
                 remuxTrackSelection = ExplicitTrackSelection(audioStreamID: activeAudioStreamID, subtitleStreamID: activeSubtitleStreamID)
             }
             activePlaybackUsesLocalDownload = usesLocalDownload
@@ -868,10 +889,11 @@ extension PlaybackCoordinator {
                 engine: newEngine
             )
 
-            if playbackDecision.isDirectPlay || playbackDecision.isSpatialAudio {
+            if playbackDecision.isDirectPlay || playbackDecision.isSpatialAudio || playbackDecision.qualityPreset != nil {
                 // Online direct play gets the automatic delivery-ladder watch:
                 // if the engine dies, the session swaps to a server stream.
-                // A failed Atmos remux falls back to plain direct play.
+                // A failed Atmos remux falls back to plain direct play, a
+                // remembered quality that never plays to the original.
                 startDirectPlayFallbackWatch()
             }
 
@@ -977,6 +999,80 @@ extension PlaybackCoordinator {
         }
     }
 
+    /// A choice made in the Quality menu: plays the current title in it and
+    /// remembers it for the playbacks of the next day. Choosing the quality
+    /// that already plays still counts, so Original always forgets.
+    func chooseQuality(_ preset: PlaybackQualityPreset) async {
+        if !isSwitchingQuality, !isAirPlayPlaybackActive, debugInfo?.canSelectPlaybackQuality == true {
+            rememberedQualityStore.remember(preset)
+        }
+        await switchQuality(to: preset)
+    }
+
+    /// The server stream for a new playback in the remembered quality. Nil
+    /// when the server declines, so the caller starts the original as usual.
+    private func requestRememberedQuality(
+        _ preset: PlaybackQualityPreset,
+        itemID: String,
+        mediaIndex: Int,
+        sessionIdentifier: String,
+        audioStreamID: String?,
+        subtitleStreamID: String?,
+        serverID: String?
+    ) async -> (url: URL, sessionID: String)? {
+        let sessionID = UUID().uuidString
+        do {
+            let result = try await self.media.transcodeURL(
+                itemID: itemID,
+                mediaIndex: mediaIndex,
+                preset: preset,
+                sessionIdentifier: sessionIdentifier,
+                transcodeSessionID: sessionID,
+                audioStreamID: audioStreamID,
+                subtitleStreamID: subtitleStreamID,
+                serverID: serverID
+            )
+            if case .transcodeAvailable = result.outcome { return (result.url, sessionID) }
+            ErrorReporter.report(.transcodeFailed, reason: .qualitySwitch)
+        } catch {
+            if !Task.isCancelled { ErrorReporter.report(.transcodeFailed, reason: .qualitySwitch, error: error) }
+        }
+        stopTranscodeSessionInBackground(sessionID, serverID: serverID)
+        playbackSessionLogger.error(
+            "Remembered quality \(preset.displayName, privacy: .public) unavailable for ratingKey \(itemID, privacy: .public); starting the original"
+        )
+        return nil
+    }
+
+    /// The remembered quality failed before it played: starts the same item
+    /// again from the same position the way it starts without one.
+    private func restartInOriginalQuality() async {
+        guard !didFinalizeCurrentSession, let details = activeItemDetails, let itemID, let debugInfo,
+              let attemptID = currentPlaybackAttemptID else { return }
+        let position = max(engine?.currentTime ?? 0, playbackSource?.startPosition ?? 0)
+        engine?.onPlaybackEnded = nil
+        engine?.setPictureInPictureDelegate(nil)
+        engine?.stop()
+        engine = nil
+        playbackSource = nil
+        // After an Up Next start the placeholder is still the earlier item's.
+        loadingPlaceholder = PlaybackPlaceholder(details: details)
+        let outcome = await startPlaybackSession(
+            id: MediaItemID(serverID: activePlaybackServerID, itemID: itemID),
+            startPositionOverride: position,
+            resumeOffsetMilliseconds: nil,
+            selectedMediaID: debugInfo.media.id,
+            attemptID: attemptID,
+            preparedDetails: details,
+            ignoresRememberedQuality: true
+        )
+        switch outcome {
+        case .started, .superseded: break
+        case .refusedRemotely: loadError = RemotePlaybackRefusal.message
+        case let .hardFailure(message): loadError = message
+        }
+    }
+
     func switchQuality(to preset: PlaybackQualityPreset, audioStreamID: String? = nil) async {
         guard !isSwitchingQuality else { return }
         guard !isAirPlayPlaybackActive else {
@@ -991,10 +1087,6 @@ extension PlaybackCoordinator {
             return
         }
         guard preset != debugInfo.qualityPreset || audioStreamID != nil else { return }
-        guard debugInfo.availableQualityPresets.contains(preset) else {
-            presentQualitySwitchError("Choose a quality below the original stream.")
-            return
-        }
 
         isSwitchingQuality = true
         qualitySwitchError = nil
@@ -1008,8 +1100,6 @@ extension PlaybackCoordinator {
         }
 
         let media = details.media[mediaIndex]
-        let currentTime = engine?.currentTime ?? playbackSource?.startPosition ?? 0
-        let shouldAutoPlay = engine?.state != .paused
         let attemptID = UUID()
 
         do {
@@ -1021,6 +1111,9 @@ extension PlaybackCoordinator {
             let videoEnhancementRequest: VideoEnhancementRequest
 
             if preset.isOriginal {
+                if await switchToOriginalServerStream(
+                    details: details, itemID: itemID, mediaIndex: mediaIndex, media: media, part: part
+                ) { return }
                 guard let directPlayURL = self.media.directPlayURL(
                     for: part,
                     serverID: activePlaybackServerID
@@ -1114,6 +1207,9 @@ extension PlaybackCoordinator {
                 videoEnhancementRequest = .disabled
             }
 
+            // Read after the server answered: the old stream played on meanwhile.
+            let currentTime = engine?.currentTime ?? playbackSource?.startPosition ?? 0
+            let shouldAutoPlay = engine?.state != .paused
             activateReplacementAttempt(
                 transitionLabel: "switching quality",
                 attemptID: attemptID,
@@ -1166,11 +1262,7 @@ extension PlaybackCoordinator {
             return
         }
 
-        guard let preset = debugInfo.availableQualityPresets.first(where: { !$0.isOriginal }) else {
-            presentQualitySwitchError("No transcode quality is available for this item.")
-            return
-        }
-
+        let preset = PlaybackQualityPreset.audioFallback(for: debugInfo.media)
         playbackSessionLogger.notice(
             "Switching to server transcode for locally undecodable audio (streamID \(streamID ?? "default", privacy: .public), preset \(preset.displayName, privacy: .public))"
         )
@@ -1909,8 +2001,9 @@ extension PlaybackCoordinator {
     /// While an online direct-play session is live, a ~500 ms cadence loop
     /// observes the engine; when it reports a terminal error the session is
     /// swapped to the server-stream ladder rung instead of dying on the error
-    /// overlay. Cancelled by finalize/clear and by every engine swap; never
-    /// armed for local downloads or server streams/transcodes.
+    /// overlay. A start in the remembered quality is watched until it plays.
+    /// Cancelled by finalize/clear and by every engine swap; never armed for
+    /// local downloads, server streams or transcodes chosen by hand.
     func startDirectPlayFallbackWatch() {
         cancelDirectPlayFallbackWatch()
         isAutomaticDirectPlayFallbackAvailable = true
@@ -1935,6 +2028,12 @@ extension PlaybackCoordinator {
                     await self.performStutterTranscodeFallback(reason: reason)
                     if Task.isCancelled { return }
                     continue
+                }
+                if self.debugInfo?.decision.qualityPreset != nil, engine.state == .playing {
+                    // The remembered quality plays: from here on it is kept
+                    // like one chosen by hand.
+                    self.cancelDirectPlayFallbackWatch()
+                    return
                 }
                 guard engine.state == .error || engine.error != nil else { continue }
 
@@ -2127,6 +2226,12 @@ extension PlaybackCoordinator {
         let engineError = engine?.error
         func reportFallback(_ reason: AnalyticsErrorReason) {
             ErrorReporter.report(.engineFallback, reason: reason, error: engineError)
+        }
+
+        if debugInfo?.decision.qualityPreset != nil {
+            reportFallback(.qualitySwitch)
+            await restartInOriginalQuality()
+            return
         }
 
         if let debugInfo, StreamResolver.containsAV1(debugInfo.media) {

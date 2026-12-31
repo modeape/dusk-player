@@ -278,7 +278,8 @@ so the whole live HUD is derived from one instant.
 - The ladder is: direct play → server stream (HLS with `directStream=1`,
   video copied without re-encoding when the profile allows) → error surface.
   It never triggers for local downloads or sessions already on a server
-  stream/transcode, and it must not change the direct-play-first startup rule:
+  stream/transcode (except a remembered quality that never started, see
+  "Manual Transcoding"), and it must not change the direct-play-first startup rule:
   the server rung is entered only on resolver `requiresServerTranscode` or an
   actual direct-play failure. The ladder stays **within one server**; moving to
   another server is the candidate walk above, not a rung.
@@ -1282,14 +1283,38 @@ Same ladder, same acceptance rules; only the request differs
   Group Activities capability enabled in the Apple Developer portal.
 
 ## Manual Transcoding
-- Playback never starts with video transcoding because of a stored quality
-  preference. `maxResolution` only chooses among existing Plex media versions.
+- There is no quality setting. `maxResolution` only chooses among existing
+  Plex media versions.
+- `chooseQuality(_:)`, the menus' entry point, remembers the choice on the
+  device (`RememberedPlaybackQuality`: preset and time) and new playbacks
+  start in it for 24 hours. It is a limit: `startingPreset(for:now:)` converts
+  only a source above 1.5 times the chosen bitrate, or, with the bitrate
+  unknown, one of a higher resolution. Choosing Original forgets it. Automatic
+  switches call `switchQuality(to:)` directly and are never remembered.
+- `startPlaybackSession` asks for the remembered quality ahead of the remux
+  ladder, never for downloads, Live TV or AirPlay. When the server declines it,
+  the original starts as usual. The failure watch stays armed until the stream
+  plays; an engine error before that restarts the item in the original.
 - Quality is in the player gear menu on iOS and the Quality tab of the tvOS
   settings panel. `Original` means the
-  current media version direct-plays; non-original presets manually request
-  Plex HLS transcoding. Transcode choices are filtered against the active
-  original media version so the menu only offers presets below its resolution
-  and bitrate.
+  stream a fresh start of the current media version gets; non-original presets
+  manually request Plex HLS transcoding.
+- Returning to Original stays in the session (position, pause state, track
+  picks): `switchToOriginalServerStream` makes the startup remux decision
+  (`requestStartupRemux`) and swaps to the HDR/Atmos remux, or to the server
+  stream when the file needs one; otherwise `switchQuality` direct-plays.
+- `PlaybackQualityMenu` builds the choices. The basic list names resolutions
+  only: the original as the source's own ("4K", subtitle "Original"), then one
+  preset per lower resolution (1080p 8, 720p 3, 480p 1.5 Mbps, or the highest
+  smaller preset below the source's bitrate). Advanced lists every preset with
+  its bitrate, also above the source: the server takes the size and bitrate as
+  a limit. An Advanced choice marks its resolution's basic row; without one
+  the picker opens on Advanced.
+- `MediaVersion.resolutionHeight` is the resolution class, from width and
+  height (1920×800 is 1080p, 3840×1600 is 4K, 1440×1080 is 1080p).
+- `PlaybackQualityPreset.audioFallback(for:)` picks the preset for converting
+  undecodable audio, never above the source's resolution. Don't take it from
+  the basic list, which starts one resolution lower.
 - `PlaybackCoordinator.switchQuality(to:)` snapshots the current engine time,
   asks `MediaService.transcodeURL(...)` for `/video/:/transcode/universal/decision`
   and `/video/:/transcode/universal/start.m3u8`, swaps the engine/source, and
@@ -3350,7 +3375,10 @@ inspection can separately confirm AV1 video copy and retained PQ/HLG metadata.
 - The poster and the Skip Intro button share
   `PlayerOverlayLayout.skipMarkerBottomInset(controlsVisible:)`: they rest near
   the bottom edge while the HUD is hidden and animate up above the play bar when
-  the controls come up. On tvOS both insets, the trailing gutter and the
+  the controls come up. On iOS the raised inset is measured, not fixed: 8 pt
+  above the HUD's reported top edge (`PlayerOverlayLayout.raisedBottomInset`),
+  so it follows the safe area and the bar in every orientation and window. On
+  tvOS both insets, the trailing gutter and the
   transition come from `PlayerTVHUDLayout` (`bottomTrailing*`): the overlays
   share the bar's trailing edge and clear the action row, like AVKit's
   contextual actions. AVKit's own `contextualActions` / content proposals are

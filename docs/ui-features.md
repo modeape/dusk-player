@@ -154,14 +154,13 @@ in Dusk. Read this with `docs/codebase-map.md`, `STYLE.md`, `docs/data-layer.md`
   frame; `clipShape` only hides it. `PosterArtwork` bounds this with
   `contentShape` (`PosterArtworkHitAreaTests`), or landscape art in a 2:3 card
   opens for taps on the card before it.
-- Fully watched items (e.g. fully watched seasons) pass `isWatched` to the poster
-  card to add a small checkmark to the subtitle line, in the subtitle's own colour
-  (never a colour — a fully watched row must not become a wall of badges);
-  suppress the progress bar in that case (pass `progress: nil`) so completion
-  reads as the checkmark, not a full bar. A partially watched season passes
-  `unwatchedCount` instead: `UnwatchedCountBadge` draws the count as the system
-  `N.circle.fill` symbol in the checkmark's slot, at its size and colour (iOS
-  season cards and tvOS season pills). Partial progress still renders the bar
+- Fully watched items pass `watchBadge: .watched` to the poster card
+  (`WatchedBadge`, neutral, never a colour); suppress the progress bar in that
+  case (pass `progress: nil`) so completion reads as the badge, not a full bar. A
+  partially watched season card passes `unwatchedCount` too: `UnwatchedCountBadge`
+  draws the count as the system `N.circle.fill` symbol beside the subtitle, at its
+  size and colour. The tvOS season pills have no artwork and keep a small
+  checkmark or that count beside the title. Partial progress still renders the bar
   (`DuskPosterMetrics.posterProgressBarHeight`), white on a dark track like the
   TV app, everywhere.
 - Hide Spoilers (Settings › Appearance; was Blur Unwatched Episodes, same
@@ -201,14 +200,18 @@ in Dusk. Read this with `docs/codebase-map.md`, `STYLE.md`, `docs/data-layer.md`
   `MediaItemPosterGrid` for grids. They already handle image sizing, context menus,
   progress, and route creation. Watch state comes from the item Plex sent with
   the row (no extra request): `progress` defaults to `MediaItem.posterProgress`
-  (`viewOffset`) and the checkmark to `MediaItem.posterIsWatched` (played
-  movie/episode/clip, or a show/season with every episode watched), so every
-  Home/library hub row and grid shows them, not only Continue Watching. For
-  movies, episodes and clips (`MediaItem.posterShowsWatchedBadge`) the cards
-  draw `WatchedBadge` on the artwork (`showsWatchedBadge`) and drop the
-  subtitle checkmark; shows and seasons keep the checkmark. An availability
-  badge in the same corner wins. Season episode rows (iOS) and the tvOS series
-  page pass it themselves and show no text checkmark. Both take `imageAspectRatio` (default 2:3); pass
+  (`viewOffset`) and `watchBadge` to `MediaItem.posterWatchBadge`, so every
+  Home/library hub row and grid shows them, not only Continue Watching. The
+  cards draw it as `WatchedBadge` on the artwork: `.watched` for a played
+  movie/episode/clip or a show/season with every episode watched,
+  `.partlyWatched` for a show/season with some of them (an arc on the badge's
+  rim, `watchedEpisodeCount / episodeCount`), nothing when a count is missing.
+  Cards never put a checkmark in their text. An availability badge in the same
+  corner wins, so offline season cards show no watched badge. The show page's
+  season cards (`Season.posterWatchBadge`), season episode rows (iOS) and the
+  tvOS series page pass it themselves. `MediaItem ==` includes both episode
+  counts; without them a change from 3 to 4 watched episodes would not count
+  as one. Both take `imageAspectRatio` (default 2:3); pass
   `16.0/9.0` for clip content so the requested transcode size matches the display
   aspect — a 2:3 request would be cropped server-side.
 - Clip rendering is item-driven: `MediaItem.isClip` (item `subtype == "clip"`) and
@@ -239,7 +242,7 @@ in Dusk. Read this with `docs/codebase-map.md`, `STYLE.md`, `docs/data-layer.md`
   one 20 pt page edge for Home rows, the Home hero and Search, card gap 16,
   card → caption 8, ~131 pt grid posters 16 apart, a 24 pt A–Z lane with the
   index 8 pt off the edge, grid 20 pt under the chips, detail edge 32; the
-  player HUD 40 pt in from the sides and 28 pt above the home indicator,
+  player HUD 40 pt in from the sides and 8 pt above the safe area,
   `PlayerOverlayLayout`). Its `titleFont` / `subtitleFont` are thin
   forwards to `DuskFont.cardTitle` / `DuskFont.cardSubtitle`, so card text is styled
   by the type scale, not by the metrics struct.
@@ -1376,8 +1379,7 @@ in Dusk. Read this with `docs/codebase-map.md`, `STYLE.md`, `docs/data-layer.md`
   `.glass` with no tint (the selected season is
   bold and full-opacity, the rest dimmed, so it never looks focused), and
   progress bars are neutral. Each episode card shows the title with a
-  "Season X · Episode N" subtitle plus a quiet watched checkmark
-  (`PosterCardText`); the
+  "Season X · Episode N" subtitle and `WatchedBadge` on a watched still; the
   hero's clear-logo title, focused-episode name/metadata/summary, and the
   "Episode Cast" row follow the focused card inside stable-height regions, with the
   focus commit debounced so rapid remote navigation does not shift the scroll
@@ -1814,9 +1816,9 @@ in Dusk. Read this with `docs/codebase-map.md`, `STYLE.md`, `docs/data-layer.md`
   itself (StoreKit products, status rules, the iOS/iPadOS prompt schedule, alternate
   icons) is documented in `supporter.md`; tvOS only exposes supporter purchases
   through Settings.
-- Player Quality lives in the in-player gear menu, not global Settings. It is a
-  per-session manual action and must not create a persisted default that starts
-  future sessions transcoded.
+- Player Quality lives in the in-player gear menu, not global Settings. A choice
+  applies to the current title and caps new playbacks for 24 hours (see
+  `playback.md` → "Manual Transcoding"); there is no setting or UI text for it.
 - "Download Subtitles" also lives in the in-player gear menu (iOS item below
   Subtitle Size, tvOS button beside the Subtitles menu), behind
   `PlayerControlsContext.canDownloadSubtitles` — `MediaService.canDownloadSubtitles(serverID:)`
